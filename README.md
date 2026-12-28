@@ -1,8 +1,10 @@
-# EvoMonitor — Capstone Project
+# Pre-Commitment Impact & Risk Prediction for Self-Evolving Multi-Agent Workflows
 
-**Pre-Commitment Impact & Risk Prediction for Self-Evolving Multi-Agent Workflows**
+A final-year capstone project that predicts the impact and risk of proposed changes to self-evolving multi-agent workflows before they are committed. The system combines historical execution evidence, machine learning and explainable decision-making to support safer workflow evolution.
 
-An independent prediction and governance layer for EvoAgentX. EvoAgentX, Ollama and LangSmith are upstream dependencies, not original implementations of this project.
+## Technology stack
+
+EvoAgentX is the initial multi-agent framework under test, Ollama provides local LLM execution, and LangSmith provides tracing infrastructure. These are external dependencies. The prediction, risk assessment, decision engine and validation layer are the project's own development.
 
 ## Scope
 
