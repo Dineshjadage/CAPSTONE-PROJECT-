@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, PropertyMock, patch
 
 import pytest
 
@@ -55,4 +55,34 @@ def test_exception_is_recorded_without_retry():
 def test_invalid_response_is_never_successful(response):
     workflow = Mock()
     workflow.execute.return_value = response
+    assert run_workflow(workflow).error == "invalid_response"
+
+
+def test_output_is_a_snapshot_across_runs():
+    shared = {"scores": [1]}
+    workflow = Mock()
+    workflow.execute.return_value = SimpleNamespace(status="success", result=shared)
+    first = run_workflow(workflow)
+    shared["scores"].append(2)
+    second = run_workflow(workflow)
+    assert first.output == {"scores": [1]}
+    assert second.output == {"scores": [1, 2]}
+
+
+@pytest.mark.parametrize("field", ["status", "result"])
+def test_unreadable_response_field_is_contained(field):
+    response = Mock(status="success")
+    setattr(type(response), field, PropertyMock(side_effect=ValueError("private")))
+    workflow = Mock()
+    workflow.execute.return_value = response
+    run = run_workflow(workflow)
+    workflow.execute.assert_called_once()
+    assert run.error == "invalid_response" and run.output is None
+    assert "private" not in repr(run)
+
+
+def test_uncopyable_output_is_invalid():
+    workflow = Mock()
+    stream = (x for x in [1])
+    workflow.execute.return_value = SimpleNamespace(status="success", result={"stream": stream})
     assert run_workflow(workflow).error == "invalid_response"

@@ -20,11 +20,15 @@ def run_workflow(workflow: Workflow, inputs: dict | None = None) -> RunResult:
         return RunResult((perf_counter() - start) * 1000, error="execution_error")
 
     elapsed = (perf_counter() - start) * 1000
-    status = getattr(response, "status", None)
-    if status == "failed":
-        return RunResult(elapsed, error="workflow_failed")
-    if status == "success" and hasattr(response, "result"):
-        output = response.result
-        if output is None or isinstance(output, (dict, str)):
-            return RunResult(elapsed, output=output)
+    # A response can expose properties that raise or contain uncopyable data.
+    try:
+        status = getattr(response, "status", None)
+        if status == "failed":
+            return RunResult(elapsed, error="workflow_failed")
+        if status == "success":
+            output = getattr(response, "result")
+            if output is None or isinstance(output, (dict, str)):
+                return RunResult(elapsed, output=deepcopy(output))
+    except Exception:
+        return RunResult(elapsed, error="invalid_response")
     return RunResult(elapsed, error="invalid_response")

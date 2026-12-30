@@ -11,7 +11,16 @@ dependencies = []
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<9"]
-workflow = ["evoagentx==0.1.4"]
+workflow = [
+    # Workflow imports tools, retrieval, embeddings and benchmarks at startup.
+    "evoagentx[tools,rag]==0.1.4",
+    "voyageai",
+    "datasets",
+    # FAISS requires NumPy 1.x, which PyArrow 27 no longer supports.
+    "pyarrow==21.0.0",
+    # FastMCP 2 imports McpError, renamed in MCP 2.
+    "mcp<2",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]

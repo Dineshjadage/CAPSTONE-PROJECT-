@@ -16,9 +16,23 @@ The Phase-I presentation describes an existing runner, monitoring, common schema
 
 ## Milestone 3 — 30 December 2026
 
-Added an optional adapter for a configured workflow. Install the pinned runtime
-with `python -m pip install -e ".[dev,workflow]"`. The base package and offline
-tests do not require this extra.
+The workflow adapter is optional. The base development install runs 17 unit
+tests and skips the runtime test. To exercise the runtime, use a fresh Python
+3.12 environment. The framework imports its tools, retrieval and benchmark
+modules at startup, so this extra includes large dependencies such as PyTorch.
+
+For a CPU installation with uv, run these commands from the repository root.
+
+```sh
+uv pip install --torch-backend cpu -e ".[dev,workflow]"
+uv pip check
+python -m pytest -q
+```
+
+With pip, use `python -m pip install -e ".[dev,workflow]"` and
+`python -m pip check` before testing. PyTorch's default Linux build may
+download GPU libraries. No Docker daemon, model server or API key is required
+for the local test.
 
 ```python
 from precommitment.adapters.evoagentx import run_workflow
@@ -31,13 +45,16 @@ else:
     print(run.error, run.elapsed_ms)
 ```
 
-Each call runs once and copies inputs before execution. A successful result can
-have no output. Failures distinguish a reported failure, an exception and an
-invalid response. The adapter omits error text and tracebacks. Treat outputs
+Each call copies inputs before execution and snapshots the returned data so
+later changes to the workflow's dictionaries do not affect earlier results.
+Unreadable response fields and uncopyable outputs produce `invalid_response`.
+A successful result can have no output. Failures distinguish a reported
+failure, an exception and an invalid response.
+The adapter omits error text and tracebacks. Treat outputs
 and external runtime logs as private. This wrapper does not sandbox execution.
 
-Checked the execute signature and result fields against the published 0.1.4
-wheel. All 13 offline tests passed and the package built successfully.
-Live execution with a configured graph and model remains unverified.
+The runtime test executes a single local action through the framework and
+checks the returned text. It can detect missing imports and incompatible
+runtime versions. It does not exercise a live model or measure model quality.
 
 Next milestone covers local model configuration and health checks.
