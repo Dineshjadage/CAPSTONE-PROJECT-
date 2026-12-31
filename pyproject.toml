@@ -16,6 +16,8 @@ workflow = [
     "evoagentx[tools,rag]==0.1.4",
     "voyageai",
     "datasets",
+    # The Ollama SDK initializes HTTPX at import, including configured proxies.
+    "httpx[socks]",
     # FAISS requires NumPy 1.x, which PyArrow 27 no longer supports.
     "pyarrow==21.0.0",
     # FastMCP 2 imports McpError, renamed in MCP 2.

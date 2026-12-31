@@ -57,4 +57,51 @@ The runtime test executes a single local action through the framework and
 checks the returned text. It can detect missing imports and incompatible
 runtime versions. It does not exercise a live model or measure model quality.
 
-Next milestone covers local model configuration and health checks.
+## Milestone 4 — 31 December 2026
+
+The local Ollama adapter checks whether the selected model appears in the
+server inventory. It requires only the base installation. The optional workflow
+extra also includes SOCKS support for environments where the framework imports
+the Ollama SDK with an HTTPX proxy configured.
+
+### Check a local model
+
+Start the local service and choose a model from `ollama list`. Set the process
+environment directly. The adapter does not automatically load a .env file.
+
+```powershell
+$env:OLLAMA_MODEL = "your-model:tag"
+python -m precommitment.adapters.ollama
+```
+
+On Linux or macOS, use `export OLLAMA_MODEL="your-model:tag"` before the same
+Python command. The default endpoint is `http://localhost:11434`.
+`OLLAMA_BASE_URL` accepts a local HTTP origin on localhost, 127.0.0.1 or
+[::1]. `OLLAMA_TIMEOUT_SECONDS` sets the socket timeout, default 10 seconds,
+with a maximum of 300 seconds.
+
+| Exit code | Status | Meaning |
+|---|---|---|
+| 0 | ready | The selected model is listed. An omitted tag means latest. |
+| 1 | model_missing | The server responded but the selected model was absent. |
+| 1 | timeout, unreachable | The service timed out or could not be reached. |
+| 1 | http_error, invalid_response | The inventory request failed or returned unusable data. |
+| 2 | invalid_config | Check the model, URL and timeout settings. |
+
+The check requests only `GET /api/tags`. It never pulls a model or sends a
+prompt. A listed model still needs a separate inference test.
+
+### Record usage
+
+Pass the final decoded generation response to
+`OllamaUsage.from_response(response)` from `precommitment.adapters.ollama`.
+Input and output counts come from `prompt_eval_count` and `eval_count`.
+Missing counts stay unknown, and the total requires both counts. Duration
+is in nanoseconds. API cost stays unknown even when counters are zero.
+Partial records, failures and invalid counters raise `ValueError`.
+The usage record excludes prompt and response text.
+
+Offline tests use a loopback HTTP fixture and synthetic response fields.
+No live model was available for this milestone.
+
+Next milestone covers trace collection, redaction and offline fixtures.
