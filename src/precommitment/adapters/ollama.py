@@ -67,6 +67,10 @@ class OllamaUsage:
         if not isinstance(data, Mapping) or data.get("done") is not True or "error" in data:
             raise ValueError("Expected a completed Ollama response")
 
+        # Empty-prompt load and unload operations also return done=true.
+        if data.get("done_reason") in ("load", "unload"):
+            raise ValueError("Model management responses have no generation usage")
+
         def counter(key: str) -> int | None:
             value = data.get(key)
             if value is None:
@@ -81,8 +85,17 @@ class OllamaUsage:
 Health = Literal["ready", "model_missing", "timeout", "unreachable", "http_error", "invalid_response"]
 
 
-def _tagged(name: str) -> str:
-    return name if ":" in name.rsplit("/", 1)[-1] else name + ":latest"
+def _canonical_name(name: str) -> str:
+    """Expand omitted defaults while preserving custom registries and namespaces."""
+    name = name.lower()
+    if "/" not in name:
+        name = "library/" + name
+    if name.count("/") == 1:
+        name = "registry.ollama.ai/" + name
+    # A registry port is not a model tag.
+    if ":" not in name.rsplit("/", 1)[-1]:
+        name += ":latest"
+    return name
 
 
 def check_health(config: OllamaConfig) -> Health:
@@ -118,8 +131,8 @@ def check_health(config: OllamaConfig) -> Health:
         name = entry.get("name", entry.get("model"))
         if not isinstance(name, str) or not name.strip():
             return "invalid_response"
-        names.add(_tagged(name))
-    return "ready" if _tagged(config.model) in names else "model_missing"
+        names.add(_canonical_name(name))
+    return "ready" if _canonical_name(config.model) in names else "model_missing"
 
 
 def main() -> int:

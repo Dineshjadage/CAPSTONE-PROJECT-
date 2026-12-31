@@ -65,6 +65,15 @@ def server():
     ("local", {"models": [{"name": "local:small"}]}, "model_missing"),
     ("local:large", {"models": [{"name": "local:latest"}]}, "model_missing"),
     ("local", {"models": []}, "model_missing"),
+    ("smollm2:q4_k_m", {"models": [{"name": "smollm2:Q4_K_M"}]}, "ready"),
+    ("library/local", {"models": [{"name": "local:latest"}]}, "ready"),
+    ("registry.ollama.ai/library/local:small", {"models": [{"name": "local:small"}]}, "ready"),
+    ("local", {"models": [{"model": "REGISTRY.OLLAMA.AI/Library/LOCAL:Latest"}]}, "ready"),
+    ("team/local", {"models": [{"name": "registry.ollama.ai/team/local"}]}, "ready"),
+    ("team/local", {"models": [{"name": "local"}]}, "model_missing"),
+    ("other.test/library/local", {"models": [{"name": "local"}]}, "model_missing"),
+    ("host:5000/team/local", {"models": [{"name": "host:5000/team/local:latest"}]}, "ready"),
+    ("library/local:large", {"models": [{"name": "local:small"}]}, "model_missing"),
     ("local", {"models": [None]}, "invalid_response"),
     ("local", {"models": [{}]}, "invalid_response"),
     ("local", {"models": "local"}, "invalid_response"),
@@ -139,3 +148,16 @@ def test_oversized_inventory_is_rejected(server, monkeypatch):
     server.body = b'{"models": []}'
     config = OllamaConfig("local", f"http://127.0.0.1:{server.server_port}")
     assert check_health(config) == "invalid_response"
+
+
+@pytest.mark.parametrize("reason", ["load", "unload"])
+def test_model_management_is_not_generation(reason):
+    with pytest.raises(ValueError):
+        OllamaUsage.from_response({"done": True, "done_reason": reason, "response": ""})
+
+
+@pytest.mark.parametrize("reason", ["stop", "length"])
+def test_generation_can_finish_without_all_counters(reason):
+    usage = OllamaUsage.from_response({"done": True, "done_reason": reason, "eval_count": 1})
+    assert usage.output_tokens == 1
+    assert usage.input_tokens is usage.total_tokens is usage.api_cost_usd is None

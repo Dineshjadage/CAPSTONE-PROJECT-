@@ -89,7 +89,10 @@ with a maximum of 300 seconds.
 | 2 | invalid_config | Check the model, URL and timeout settings. |
 
 The check requests only `GET /api/tags`. It never pulls a model or sends a
-prompt. A listed model still needs a separate inference test.
+prompt. Model matching ignores case and fills in the default registry
+(`registry.ollama.ai`), namespace (`library`) and tag (`latest`) when omitted.
+Different registries, namespaces and tags remain distinct. A listed model
+still needs a separate inference test.
 
 ### Record usage
 
@@ -98,10 +101,20 @@ Pass the final decoded generation response to
 Input and output counts come from `prompt_eval_count` and `eval_count`.
 Missing counts stay unknown, and the total requires both counts. Duration
 is in nanoseconds. API cost stays unknown even when counters are zero.
-Partial records, failures and invalid counters raise `ValueError`.
+Partial records, failures and invalid counters raise `ValueError`. The parser
+also rejects model load and unload responses even when they report completion.
 The usage record excludes prompt and response text.
 
 Offline tests use a loopback HTTP fixture and synthetic response fields.
-No live model was available for this milestone.
+
+### Live verification — 31 December 2026
+
+A separate local check used Ollama 0.40.26 and `smollm2:135m-instruct-q4_K_M`.
+Five spellings of the installed model passed the inventory check and generated
+text. Four unavailable names returned `model_missing`, consistent with
+`/api/show`. Streaming and non-streaming generation both returned usable final
+token counts. The parser rejected intermediate chunks and real load and
+unload responses. This check covers the adapter with one local model and
+does not evaluate model quality or a full multi-agent workflow.
 
 Next milestone covers trace collection, redaction and offline fixtures.
