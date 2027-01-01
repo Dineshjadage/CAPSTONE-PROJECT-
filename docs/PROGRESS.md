@@ -117,4 +117,50 @@ token counts. The parser rejected intermediate chunks and real load and
 unload responses. This check covers the adapter with one local model and
 does not evaluate model quality or a full multi-agent workflow.
 
-Next milestone covers trace collection, redaction and offline fixtures.
+## Milestone 5 — 1 January 2027
+
+The read-only adapter collects existing runs from one LangSmith Cloud project
+and trace. It uses the [v2 run query](https://docs.langchain.com/langsmith/export-traces)
+on `api.smith.langchain.com`. It does not upload traces, write files or require
+the SDK.
+
+### Offline verification
+
+Run `python -m pytest -q tests/test_langsmith.py` with the development install.
+The tests replace the HTTPS connection and use two synthetic pages, including
+a failed child run and unexpected private fields. No credentials are needed.
+
+### Read an existing trace
+
+Set `LANGSMITH_API_KEY` and `LANGSMITH_PROJECT_ID` in the process environment.
+Use the project UUID, separate from the `LANGSMITH_PROJECT` display name.
+Leave `LANGSMITH_TRACING=false` to keep automatic tracing off. Only an explicit
+call to `collect_trace` requests runs. Supply a trace UUID and a timezone-aware
+lower bound at or before the root run started.
+
+```python
+from datetime import datetime, timedelta, timezone
+from precommitment.adapters.langsmith import collect_trace
+
+# For a trace that started in the past day
+runs = collect_trace(trace_id, since=datetime.now(timezone.utc) - timedelta(days=1))
+```
+
+The collector requests only IDs, ancestry, run type, status, latency, token
+counts and estimated cost. It checks project and trace IDs on every run,
+then rebuilds each result from validated fields. It drops the project ID,
+prompts, outputs, names, tags, metadata and error text. Run IDs remain
+linkable, so keep results private. Missing measurements stay unknown.
+A zero remains zero. Subtree usage aggregation is disabled.
+
+An empty list means no matching runs in the time window. A query failure,
+duplicate run, missing root in a nonempty result or invalid page raises
+`TraceError` without returning earlier pages. Requests use a 15-second
+socket timeout, 100 runs per page, at most 10 pages and 2 MiB per page.
+
+The offline request and pagination checks matched LangSmith Python SDK
+0.18.4 using a mock transport. No live project was queried because an API key
+was unavailable. This milestone ran one day ahead of the original roadmap.
+
+Next milestone covers shared telemetry schemas for runs, traces, spans,
+agents, tools and memory.
