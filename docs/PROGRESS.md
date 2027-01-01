@@ -187,9 +187,16 @@ socket timeout, 100 runs per page, at most 10 pages and 2 MiB per page.
 
 The offline request and pagination checks matched LangSmith Python SDK
 0.18.4 using a mock transport. The AWS resolution, submission and read-back
-requests were also checked against that SDK with mocked responses. A Windows run of v2 submitted a test and reached the collector, which
-rejected a run type or status. The actual label was not exposed. Version 3
-has been tested offline. Live verification requires an authenticated read.
+requests were also checked against that SDK with mocked responses.
+
+### Live verification — 1 January 2027
+
+On Windows, version 2 submitted a synthetic connection test to LangSmith
+AWS US but rejected a label during read-back. After the parser update,
+version 3 authenticated and confirmed that the existing test had a successful
+chain root in the Local environment. The read-only check sent no new trace.
+This verifies the connection and retrieval of one synthetic run. Tracing a
+complete multi-agent workflow remains untested.
 
 Next milestone covers shared telemetry schemas for runs, traces, spans,
 agents, tools and memory.
