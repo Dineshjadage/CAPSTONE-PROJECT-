@@ -12,6 +12,8 @@ from precommitment.adapters import langsmith as adapter
 
 PROJECT = "00000000-0000-4000-8000-000000000001"
 TRACE = "00000000-0000-4000-8000-000000000002"
+CHILD = "00000000-0000-4000-8000-000000000003"
+LEAF = "00000000-0000-4000-8000-000000000004"
 SINCE = datetime(2027, 1, 1, 6, tzinfo=timezone(timedelta(hours=5, minutes=30)))
 
 
@@ -136,6 +138,43 @@ def test_missing_root_rejected(connection, pages):
         adapter.collect_trace(TRACE, since=SINCE)
 
 
+def test_deep_trace_can_arrive_before_its_ancestors(connection, pages):
+    child = pages[0]["items"][0]
+    root = pages[1]["items"][0]
+    del root["parent_run_ids"]
+    leaf = dict(child, id=LEAF, parent_run_ids=[TRACE, CHILD])
+    connection.return_value.getresponse.side_effect = [
+        response({"items": [leaf], "next_cursor": "more"}),
+        response({"items": [child, root]}),
+    ]
+    runs = adapter.collect_trace(TRACE, since=SINCE)
+    assert [r["parent_run_ids"] for r in runs] == [[TRACE, CHILD], [TRACE], []]
+
+
+@pytest.mark.parametrize("parents", [
+    None, [], [CHILD], [TRACE, CHILD], [TRACE, TRACE], [TRACE, LEAF],
+])
+def test_rejects_broken_child_path(parents, connection, pages):
+    pages[0]["items"][0]["parent_run_ids"] = parents
+    connection.return_value.getresponse.side_effect = [response(p) for p in pages]
+    with pytest.raises(adapter.TraceError, match="ancestry"):
+        adapter.collect_trace(TRACE, since=SINCE)
+
+
+@pytest.mark.parametrize("child_path,leaf_path", [
+    ([TRACE, LEAF], [TRACE, CHILD]),  # cycle
+    ([TRACE], [CHILD]),              # missing root in path
+    ([TRACE], [TRACE, TRACE, CHILD]),  # valid IDs, inconsistent path
+])
+def test_rejects_inconsistent_paths(child_path, leaf_path, connection, pages):
+    child = pages[0]["items"][0]
+    child["parent_run_ids"] = child_path
+    pages[0]["items"].append(dict(child, id=LEAF, parent_run_ids=leaf_path))
+    connection.return_value.getresponse.side_effect = [response(p) for p in pages]
+    with pytest.raises(adapter.TraceError, match="ancestry"):
+        adapter.collect_trace(TRACE, since=SINCE)
+
+
 def test_collection_limits(monkeypatch):
     monkeypatch.setattr(adapter, "_MAX_PAGES", 1)
     with pytest.raises(adapter.TraceError, match="page limit"):
@@ -185,6 +224,41 @@ def test_explicit_check_submits_once_then_reads_back(monkeypatch, connection, pa
         assert json.loads(req.kwargs["body"])["trace_id"] == TRACE
     out = capsys.readouterr().out
     assert "Verified." in out and "SYNTHETIC_PRIVATE" not in out
+
+
+@pytest.mark.parametrize("send", [True, False])
+@pytest.mark.parametrize("invalid", [
+    {"run_type": "TOOL"}, {"parent_run_ids": [TRACE]}, {"status": "ERROR"},
+])
+def test_bad_connection_root_never_verifies(send, invalid, monkeypatch, connection, pages, capsys):
+    monkeypatch.setattr(adapter, "uuid4", lambda: TRACE)
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    root = pages[1]["items"][0]
+    root.update(invalid)
+    connection.return_value.getresponse.side_effect = [
+        response({"session_id": PROJECT}),
+        response({}, 202) if send else response(pages[1]),
+        response(pages[1]),
+    ]
+    with pytest.raises(adapter.TraceError):
+        (adapter._check_aws if send else adapter._verify_existing)("fixture")
+    assert "Verified" not in capsys.readouterr().out
+    calls = connection.return_value.request.call_args_list
+    assert sum(c.args == ("POST", "/runs") for c in calls) == int(send)
+
+
+def test_pending_submission_retries_only_the_read(monkeypatch, connection, pages, capsys):
+    monkeypatch.setattr(adapter, "uuid4", lambda: TRACE)
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    root = pages[1]["items"][0]
+    connection.return_value.getresponse.side_effect = [
+        response({"session_id": PROJECT}), response({}, 202),
+        response({"items": [dict(root, status="PENDING")]}), response(pages[1]),
+    ]
+    adapter._check_aws("fixture")
+    assert "Verified" in capsys.readouterr().out
+    calls = connection.return_value.request.call_args_list
+    assert sum(c.args == ("POST", "/runs") for c in calls) == 1
 
 
 def test_cli_does_not_print_key_or_server_error(monkeypatch, connection, capsys):

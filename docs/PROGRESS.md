@@ -16,10 +16,31 @@ The Phase-I presentation describes an existing runner, monitoring, common schema
 
 ## Milestone 3 — 30 December 2026
 
-The workflow adapter is optional. The base development install runs 17 unit
-tests and skips the runtime test. To exercise the runtime, use a fresh Python
-3.12 environment. The framework imports its tools, retrieval and benchmark
-modules at startup, so this extra includes large dependencies such as PyTorch.
+The workflow adapter is optional. The base development install skips the
+runtime test. Use Python 3.12 for the full workflow. The current framework
+requires FAISS 1.8.0.post1 and NumPy 1.x. These and the pinned PyArrow
+version lack Windows CPython 3.14 wheels. The standalone LangSmith check
+and base package still work independently of those dependencies.
+
+### Automated workflow setup
+
+From the repository root on Windows, run the following command in PowerShell.
+
+```powershell
+py scripts/setup_workflow.py
+```
+
+On Linux or macOS use `python3 scripts/setup_workflow.py`. The script uses
+uv, installing it temporarily if needed. It finds or downloads Python 3.12,
+creates or reuses `.venv-workflow`, installs the CPU workflow dependencies,
+checks them and runs the tests. Allow several GB for the first installation.
+The script leaves the system interpreter unchanged and stops if an existing
+environment has the wrong Python version. No credentials are needed.
+
+For later runs in VS Code, select `.venv-workflow\Scripts\python.exe` on
+Windows or `.venv-workflow/bin/python` on Linux or macOS.
+
+### Manual installation in an activated Python 3.12 environment
 
 For a CPU installation with uv, run these commands from the repository root.
 
@@ -133,7 +154,7 @@ and double-click the file, or run `py langsmith.py` from its folder.
 This standalone check is for agent `precommitment-impact-risk` in its Local
 environment. No package installation or environment file is required.
 
-Connection check v3 is read-only by default. Enter a personal access token
+Connection check v4 is read-only by default. Enter a personal access token
 for the agent's workspace at the hidden prompt. An empty entry cancels.
 The script searches for a root named `Capstone connection test` from the last
 14 days and requests only identifiers during discovery. It then reads that
@@ -142,8 +163,10 @@ chain root in the expected project. It never saves the key or automatically
 creates a trace if lookup fails.
 
 For an initial setup with no existing test, run `py langsmith.py --send`
-to submit one synthetic ping/pong trace. The script checks the new trace
-up to five times. If submission succeeded but verification failed, rerun
+to submit one synthetic ping/pong trace. Both modes require a successful
+chain root with no parents. The script retries reads up to five times
+while the new trace is absent or pending. It submits only once.
+If submission succeeded but verification failed, rerun
 without `--send` to avoid duplicate submissions.
 
 If project lookup returns 400 or 404, copy the agent's Local → Tracing URL
@@ -180,6 +203,9 @@ prompts, outputs, names, tags, metadata and error text. Run IDs remain
 linkable, so keep results private. Missing measurements stay unknown.
 A zero remains zero. Subtree usage aggregation is disabled.
 
+After the last page, the collector validates each path from the root to
+the direct parent, even when children arrived on earlier pages. Missing
+ancestors, extra roots, cycles and inconsistent paths raise `TraceError`.
 An empty list means no matching runs in the time window. A query failure,
 duplicate run, missing root in a nonempty result or invalid page raises
 `TraceError` without returning earlier pages. Requests use a 15-second

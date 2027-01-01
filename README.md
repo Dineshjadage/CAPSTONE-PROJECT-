@@ -6,6 +6,17 @@ A final-year capstone project that predicts the impact and risk of proposed chan
 
 EvoAgentX is the initial multi-agent framework under test, Ollama provides local LLM execution, and LangSmith provides tracing infrastructure. These are external dependencies. The prediction, risk assessment, decision engine and validation layer are the project's own development.
 
+## Run the current milestones
+
+From the repository root on Windows, run `py scripts/setup_workflow.py`.
+On Linux or macOS, run `python3 scripts/setup_workflow.py`. This installs
+the optional CPU workflow dependencies into a separate Python 3.12 environment
+and runs the tests. The first run needs internet access and several GB of
+free space. Your default Python can stay on 3.14.
+
+For the lightweight install, Ollama checks or standalone LangSmith check,
+see the [setup and verification guide](docs/PROGRESS.md).
+
 ## Scope
 
 Given a proposed workflow change and historical execution evidence, estimate changes in quality, latency, resource usage and reliability; estimate regression, failure and cascade risk; then explain an ACCEPT, MODIFY or REJECT recommendation. Validate candidates in isolation before committing changes and preserve rollback versions.

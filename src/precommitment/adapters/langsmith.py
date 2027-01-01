@@ -134,6 +134,26 @@ def collect_trace(trace_id: str, *, since: datetime) -> list[dict]:
     return _collect(endpoint.removeprefix("https://"), api_key, project, trace, since)
 
 
+def _validate_ancestry(runs: dict[str, dict], trace: str) -> None:
+    """Validate complete root-to-parent paths after all pages have arrived."""
+    if not runs:
+        return
+    if trace not in runs:
+        raise TraceError("Trace root missing. Check the start time")
+    if runs[trace]["parent_run_ids"]:
+        raise TraceError("Trace root must have no parents")
+    for run_id, run in runs.items():
+        if run_id == trace:
+            continue
+        path = run["parent_run_ids"]
+        if not path or path[0] != trace:
+            raise TraceError("Invalid trace ancestry")
+        # Each edge must shorten the path by one. This also rules out cycles.
+        parent = runs.get(path[-1])
+        if parent is None or parent["parent_run_ids"] != path[:-1]:
+            raise TraceError("Incomplete or inconsistent trace ancestry")
+
+
 def _collect(host: str, api_key: str, project: str, trace: str, since: datetime) -> list[dict]:
     body = {
         "project_ids": [project], "trace_id": trace,
@@ -154,8 +174,7 @@ def _collect(host: str, api_key: str, project: str, trace: str, since: datetime)
                 runs[run["id"]] = run
             cursor = page.get("next_cursor")
             if cursor is None or cursor == "":
-                if runs and trace not in runs:
-                    raise TraceError("Trace root missing. Check the start time")
+                _validate_ancestry(runs, trace)
                 return list(runs.values())
             if not isinstance(cursor, str) or cursor in cursors:
                 raise TraceError("Invalid pagination cursor")
@@ -197,6 +216,20 @@ def _resolve_aws(api_key: str) -> str:
     return _project_from_url(value)
 
 
+def _connection_verified(runs: list[dict], trace: str, *, allow_pending: bool) -> bool:
+    """Use the same success criteria for both connection checks."""
+    if not runs and allow_pending:
+        return False
+    root = next((run for run in runs if run["id"] == trace), None)
+    if not root or root["run_type"] != "CHAIN" or root["parent_run_ids"]:
+        raise TraceError("Could not confirm the connection test root")
+    if root["status"] == "PENDING" and allow_pending:
+        return False
+    if root["status"] != "SUCCESS":
+        raise TraceError(f"Connection test status: {root['status']}")
+    return True
+
+
 def _verify_existing(api_key: str) -> None:
     """Find the prior connection test using only identifiers, then check its root."""
     project = _resolve_aws(api_key)
@@ -216,11 +249,7 @@ def _verify_existing(api_key: str) -> None:
     if _uuid(candidate["project_id"]) != project or _uuid(candidate["id"]) != trace:
         raise TraceError("Unexpected project or root in connection test search")
     runs = _collect(_AWS, api_key, project, trace, since)
-    root = next((run for run in runs if run["id"] == trace), None)
-    if not root or root["run_type"] != "CHAIN" or root["parent_run_ids"]:
-        raise TraceError("Could not confirm the connection test root")
-    if root["status"] != "SUCCESS":
-        raise TraceError(f"Connection test status: {root['status']}")
+    _connection_verified(runs, trace, allow_pending=False)
     print("Verified. Read the existing Capstone connection test. No new trace sent.")
 
 
@@ -243,10 +272,9 @@ def _check_aws(api_key: str) -> None:
     for delay in (1, 2, 3, 5, 8):
         sleep(delay)
         runs = _collect(_AWS, api_key, project, trace, start - timedelta(minutes=5))
-        for run in runs:
-            if run["id"] == trace and run["status"] == "SUCCESS":
-                print("Verified. Open LangSmith > Local > Tracing to see Capstone connection test.")
-                return
+        if _connection_verified(runs, trace, allow_pending=True):
+            print("Verified. Open LangSmith > Local > Tracing to see Capstone connection test.")
+            return
     raise TraceError("Read-back unconfirmed. Check Local > Tracing before running again.")
 
 
@@ -259,7 +287,7 @@ def main(args: tuple[str, ...] = ()) -> int:
         print("Usage: python langsmith.py [--send]")
         return 2
     action = "Send one new ping/pong trace" if args else "Read the existing test only"
-    print(f"Connection check v3: {action} ({_AGENT}, AWS US, local).")
+    print(f"Connection check v4: {action} ({_AGENT}, AWS US, local).")
     print("Press Enter without a key to cancel. The key is not saved.")
     if not sys.stdin.isatty():
         print("Open this file in a terminal to enter the key privately.")
