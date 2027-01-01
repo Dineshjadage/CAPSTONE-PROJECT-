@@ -31,6 +31,7 @@ def response(page, status=200):
 
 @pytest.fixture(autouse=True)
 def connection(monkeypatch, pages):
+    monkeypatch.delenv("LANGSMITH_ENDPOINT", raising=False)
     monkeypatch.setenv("LANGSMITH_PROJECT_ID", PROJECT)
     monkeypatch.setenv("LANGSMITH_API_KEY", "SYNTHETIC_PRIVATE credential")
     factory = MagicMock()
@@ -141,3 +142,62 @@ def test_collection_limits(monkeypatch):
     monkeypatch.setattr(adapter, "_MAX_PAGE_BYTES", 1)
     with pytest.raises(adapter.TraceError, match="too large"):
         adapter.collect_trace(TRACE, since=SINCE)
+
+
+def test_aws_collector(monkeypatch, connection):
+    monkeypatch.setenv("LANGSMITH_ENDPOINT", "https://aws.api.smith.langchain.com/")
+    assert len(adapter.collect_trace(TRACE, since=SINCE)) == 2
+    connection.assert_called_with("aws.api.smith.langchain.com", timeout=15)
+
+
+@pytest.mark.parametrize("endpoint", [
+    "http://aws.api.smith.langchain.com", "https://aws.api.smith.langchain.com.example.org",
+    "https://example.org", "https://api.smith.langchain.com@other.test",
+])
+def test_untrusted_destinations_never_receive_key(monkeypatch, connection, endpoint):
+    monkeypatch.setenv("LANGSMITH_ENDPOINT", endpoint)
+    with pytest.raises(adapter.TraceError):
+        adapter.collect_trace(TRACE, since=SINCE)
+    connection.assert_not_called()
+
+
+def test_explicit_check_submits_once_then_reads_back(monkeypatch, connection, pages, capsys):
+    monkeypatch.setattr(adapter, "uuid4", lambda: TRACE)
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    connection.return_value.getresponse.side_effect = [
+        response({"session_id": PROJECT}), response({}, 202), response({"items": []}),
+        response(pages[1]),
+    ]
+    adapter._check_aws("SYNTHETIC_PRIVATE credential")
+    requests = connection.return_value.request.call_args_list
+    assert len(requests) == 4
+    assert all(call.args[0] == "aws.api.smith.langchain.com" for call in connection.call_args_list)
+    assert requests[0].args == ("GET", "/api/v1/sessions/resolutions?kind=AGENT&id=precommitment-impact-risk&environment=LOCAL")
+    assert requests[1].args == ("POST", "/runs")
+    payload = json.loads(requests[1].kwargs["body"])
+    assert payload["id"] == payload["trace_id"] == TRACE
+    assert payload["address"] == "lrn:agents/precommitment-impact-risk/environments/local"
+    assert payload["inputs"] == {"test": "ping"} and payload["outputs"] == {"result": "pong"}
+    assert b"SYNTHETIC_PRIVATE" not in requests[1].kwargs["body"]
+    for req in requests[2:]:
+        assert req.args == ("POST", "/api/v2/runs/query")
+        assert json.loads(req.kwargs["body"])["trace_id"] == TRACE
+    out = capsys.readouterr().out
+    assert "Verified." in out and "SYNTHETIC_PRIVATE" not in out
+
+
+def test_cli_does_not_print_key_or_server_error(monkeypatch, connection, capsys):
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("getpass.getpass", lambda _: "SYNTHETIC_PRIVATE key")
+    connection.return_value.getresponse.side_effect = [response({"error": "SYNTHETIC_PRIVATE"}, 401)]
+    assert adapter.main() == 1
+    out = capsys.readouterr().out
+    assert "401" in out and "SYNTHETIC_PRIVATE" not in out
+    assert connection.return_value.request.call_count == 1
+
+
+def test_cancel_sends_nothing(monkeypatch, connection):
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("getpass.getpass", lambda _: "")
+    assert adapter.main() == 1
+    connection.assert_not_called()

@@ -1,13 +1,15 @@
-"""Read one LangSmith trace without collecting prompts, outputs or free text."""
+"""Read redacted traces. Running this file offers a separate synthetic AWS test."""
 
 import json
 import math
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.client import HTTPException, HTTPSConnection
-from uuid import UUID
+from uuid import UUID, uuid4
 
 _HOST = "api.smith.langchain.com"
+_AWS = "aws.api.smith.langchain.com"
+_AGENT = "precommitment-impact-risk"
 _PATH = "/api/v2/runs/query"
 _MAX_PAGE_BYTES = 2 * 1024 * 1024
 _MAX_PAGES = 10
@@ -60,14 +62,19 @@ def _redact(run: dict, project: str, trace: str) -> dict:
     return result
 
 
-def _query(body: dict, api_key: str) -> dict:
-    conn = HTTPSConnection(_HOST, timeout=15)
+def _request(host: str, path: str, api_key: str, body: dict | None = None) -> dict:
+    conn = HTTPSConnection(host, timeout=15)
     try:
         headers = {"x-api-key": api_key, "Content-Type": "application/json"}
-        conn.request("POST", _PATH, body=json.dumps(body).encode(), headers=headers)
+        if body is None:
+            conn.request("GET", path, headers=headers)
+        else:
+            conn.request("POST", path, body=json.dumps(body).encode(), headers=headers)
         with conn.getresponse() as response:
-            if response.status != 200:
-                raise TraceError(f"LangSmith query failed (HTTP {response.status})")
+            if not 200 <= response.status < 300:
+                raise TraceError(f"LangSmith request failed (HTTP {response.status})")
+            if path == "/runs":
+                return {}  # Ingestion can return a plain-text acknowledgment.
             data = response.read(_MAX_PAGE_BYTES + 1)
             if len(data) > _MAX_PAGE_BYTES:
                 raise TraceError("Trace page too large")
@@ -89,6 +96,13 @@ def collect_trace(trace_id: str, *, since: datetime) -> list[dict]:
     if not isinstance(since, datetime) or since.utcoffset() is None:
         raise TraceError("A timezone-aware start time is required")
 
+    endpoint = os.getenv("LANGSMITH_ENDPOINT", "https://" + _HOST).strip().rstrip("/")
+    if endpoint not in ("https://" + _HOST, "https://" + _AWS):
+        raise TraceError("Unsupported LANGSMITH_ENDPOINT")
+    return _collect(endpoint.removeprefix("https://"), api_key, project, trace, since)
+
+
+def _collect(host: str, api_key: str, project: str, trace: str, since: datetime) -> list[dict]:
     body = {
         "project_ids": [project], "trace_id": trace,
         "min_start_time": since.astimezone(timezone.utc).isoformat(),
@@ -98,7 +112,7 @@ def collect_trace(trace_id: str, *, since: datetime) -> list[dict]:
     cursors = set()
     for _ in range(_MAX_PAGES):
         try:
-            page = _query(body, api_key)
+            page = _request(host, _PATH, api_key, body)
             if not isinstance(page, dict) or "error" in page or not isinstance(page.get("items"), list):
                 raise TraceError("Invalid trace page")
             for item in page["items"]:
@@ -122,3 +136,67 @@ def collect_trace(trace_id: str, *, since: datetime) -> list[dict]:
         except (OSError, HTTPException):
             raise TraceError("LangSmith connection failed") from None
     raise TraceError("Trace exceeds page limit")
+
+
+def _check_aws(api_key: str) -> None:
+    """Send one synthetic trace on explicit request and verify it by its new UUID."""
+    from time import sleep
+
+    path = f"/api/v1/sessions/resolutions?kind=AGENT&id={_AGENT}&environment=LOCAL"
+    session = _request(_AWS, path, api_key)
+    project = _uuid(session["session_id"])
+    trace = str(uuid4())
+    start = datetime.now(timezone.utc)
+    payload = {
+        "id": trace, "trace_id": trace,
+        "address": f"lrn:agents/{_AGENT}/environments/local",
+        "name": "Capstone connection test", "run_type": "chain",
+        "inputs": {"test": "ping"}, "outputs": {"result": "pong"},
+        "start_time": start.isoformat(), "end_time": datetime.now(timezone.utc).isoformat(),
+    }
+    _request(_AWS, "/runs", api_key, payload)
+    print("Test submitted. Checking that the collector can read it...")
+    for delay in (1, 2, 3, 5, 8):
+        sleep(delay)
+        runs = _collect(_AWS, api_key, project, trace, start - timedelta(minutes=5))
+        for run in runs:
+            if run["id"] == trace and run["status"] == "SUCCESS":
+                print("Verified. Open LangSmith > Local > Tracing to see Capstone connection test.")
+                return
+    raise TraceError("Read-back unconfirmed. Check Local > Tracing before running again.")
+
+
+def main() -> int:
+    import getpass
+    import sys
+    import warnings
+
+    print(f"Send one synthetic ping/pong trace to {_AGENT} (AWS US, local).")
+    print("Enter your key to send it, or press Enter to cancel. The key is not saved.")
+    if not sys.stdin.isatty():
+        print("Open this file in a terminal to enter the key privately.")
+        return 1
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            key = getpass.getpass("LangSmith API key (hidden): ").strip()
+        if not key:
+            return 1
+        _check_aws(key)
+        return 0
+    except TraceError as error:
+        print(error)
+    except (EOFError, KeyboardInterrupt, getpass.GetPassWarning):
+        print("Cancelled.")
+    except (OSError, HTTPException, KeyError, TypeError, ValueError, RecursionError):
+        print("Could not verify the connection. Check your network and LangSmith workspace.")
+    return 1
+
+
+if __name__ == "__main__":
+    exit_code = main()
+    try:
+        input("Press Enter to close.")
+    except (EOFError, KeyboardInterrupt):
+        pass
+    raise SystemExit(exit_code)

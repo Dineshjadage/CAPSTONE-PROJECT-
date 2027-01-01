@@ -121,8 +121,25 @@ does not evaluate model quality or a full multi-agent workflow.
 
 The read-only adapter collects existing runs from one LangSmith Cloud project
 and trace. It uses the [v2 run query](https://docs.langchain.com/langsmith/export-traces)
-on `api.smith.langchain.com`. It does not upload traces, write files or require
-the SDK.
+on `api.smith.langchain.com` by default. For an AWS US workspace set
+`LANGSMITH_ENDPOINT=https://aws.api.smith.langchain.com`. The collector accepts
+only these two HTTPS origins. Calling `collect_trace` never uploads traces or
+writes files. The SDK is optional.
+
+### Check the AWS US connection on Windows
+
+With Python 3.10 or later, download `src/precommitment/adapters/langsmith.py`
+and double-click the file, or run `py langsmith.py` from its folder.
+This standalone check is for agent `precommitment-impact-risk` in its Local
+environment. No package installation or environment file is required.
+
+Enter a personal access token for the agent's workspace at the hidden prompt
+to authorize one synthetic ping/pong trace. An empty entry cancels. The check
+resolves the project ID, submits a single run named `Capstone connection test`,
+then queries that trace for up to five attempts. It prints `Verified` only after
+reading back the successful root run. It does not store the key. If submission
+was accepted but verification timed out, check Local → Tracing before retrying.
+Each new execution with a key sends a new trace.
 
 ### Offline verification
 
@@ -134,8 +151,7 @@ a failed child run and unexpected private fields. No credentials are needed.
 
 Set `LANGSMITH_API_KEY` and `LANGSMITH_PROJECT_ID` in the process environment.
 Use the project UUID, separate from the `LANGSMITH_PROJECT` display name.
-Leave `LANGSMITH_TRACING=false` to keep automatic tracing off. Only an explicit
-call to `collect_trace` requests runs. Supply a trace UUID and a timezone-aware
+Leave `LANGSMITH_TRACING=false` to keep automatic tracing off. Call `collect_trace` to request runs. Supply a trace UUID and a timezone-aware
 lower bound at or before the root run started.
 
 ```python
@@ -159,7 +175,8 @@ duplicate run, missing root in a nonempty result or invalid page raises
 socket timeout, 100 runs per page, at most 10 pages and 2 MiB per page.
 
 The offline request and pagination checks matched LangSmith Python SDK
-0.18.4 using a mock transport. No live project was queried because an API key
+0.18.4 using a mock transport. The AWS resolution, submission and read-back
+requests were also checked against that SDK with mocked responses. No live project was queried because an API key
 was unavailable. This milestone ran one day ahead of the original roadmap.
 
 Next milestone covers shared telemetry schemas for runs, traces, spans,
