@@ -1,4 +1,4 @@
-"""Read redacted traces. Running this file offers a separate synthetic AWS test."""
+"""Read redacted traces. The standalone AWS check is read-only unless --send is used."""
 
 import json
 import math
@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 _HOST = "api.smith.langchain.com"
 _AWS = "aws.api.smith.langchain.com"
 _AGENT = "precommitment-impact-risk"
+_TEST_NAME = "Capstone connection test"
 _PATH = "/api/v2/runs/query"
 _MAX_PAGE_BYTES = 2 * 1024 * 1024
 _MAX_PAGES = 10
@@ -38,12 +39,24 @@ def _uuid(value: str) -> str:
     return str(UUID(value))
 
 
+def _label(value: object, field: str, allowed: set[str], prefixes: tuple[str, ...]) -> str:
+    """Normalize case and enum prefixes without exposing untrusted labels."""
+    if not isinstance(value, str) or not value.isascii():
+        raise TraceError(f"Missing or invalid {field}")
+    label = value.strip().upper()
+    for prefix in prefixes:
+        if label.startswith(prefix):
+            label = label.removeprefix(prefix)
+            break
+    if label not in allowed:
+        raise TraceError(f"Unrecognized {field}")
+    return label
+
+
 def _redact(run: dict, project: str, trace: str) -> dict:
     # Rebuild from validated fields. Never copy arbitrary nested payloads.
     if _uuid(run["project_id"]) != project or _uuid(run["trace_id"]) != trace:
         raise TraceError("Run outside requested project or trace")
-    if run["run_type"] not in _TYPES or run["status"] not in _STATUSES:
-        raise TraceError("Unrecognized run type or status")
     parents = run.get("parent_run_ids")
     if parents is not None and not isinstance(parents, list):
         raise TraceError("Invalid parent IDs")
@@ -51,8 +64,8 @@ def _redact(run: dict, project: str, trace: str) -> dict:
         "id": _uuid(run["id"]),
         "trace_id": trace,
         "parent_run_ids": [_uuid(parent) for parent in parents or []],
-        "run_type": run["run_type"],
-        "status": run["status"],
+        "run_type": _label(run.get("run_type"), "run_type", _TYPES, ("RUN_TYPE_",)),
+        "status": _label(run.get("status"), "status", _STATUSES, ("RUN_STATUS_", "STATUS_")),
     }
     for field in ("prompt_tokens", "completion_tokens", "total_tokens"):
         value = run.get(field)
@@ -184,6 +197,33 @@ def _resolve_aws(api_key: str) -> str:
     return _project_from_url(value)
 
 
+def _verify_existing(api_key: str) -> None:
+    """Find the prior connection test using only identifiers, then check its root."""
+    project = _resolve_aws(api_key)
+    since = datetime.now(timezone.utc) - timedelta(days=14)
+    lookup = {
+        "project_ids": [project], "min_start_time": since.isoformat(),
+        "filter": f'name:"{_TEST_NAME}"', "is_root": True, "page_size": 1,
+        "selects": ["ID", "PROJECT_ID", "TRACE_ID"],
+    }
+    page = _request(_AWS, _PATH, api_key, lookup)
+    if not isinstance(page, dict) or "error" in page or not isinstance(page.get("items"), list):
+        raise TraceError("Invalid connection test search response")
+    if not page["items"]:
+        raise TraceError("No test found in the last 14 days. Check Local > Tracing.")
+    candidate = page["items"][0]
+    trace = _uuid(candidate["trace_id"])
+    if _uuid(candidate["project_id"]) != project or _uuid(candidate["id"]) != trace:
+        raise TraceError("Unexpected project or root in connection test search")
+    runs = _collect(_AWS, api_key, project, trace, since)
+    root = next((run for run in runs if run["id"] == trace), None)
+    if not root or root["run_type"] != "CHAIN" or root["parent_run_ids"]:
+        raise TraceError("Could not confirm the connection test root")
+    if root["status"] != "SUCCESS":
+        raise TraceError(f"Connection test status: {root['status']}")
+    print("Verified. Read the existing Capstone connection test. No new trace sent.")
+
+
 def _check_aws(api_key: str) -> None:
     """Send one synthetic trace on explicit request and verify it by its new UUID."""
     from time import sleep
@@ -194,7 +234,7 @@ def _check_aws(api_key: str) -> None:
     payload = {
         # Basic POST /runs derives trace_id and dotted_order from the root ID.
         "id": trace, "session_id": project,
-        "name": "Capstone connection test", "run_type": "chain",
+        "name": _TEST_NAME, "run_type": "chain",
         "inputs": {"test": "ping"}, "outputs": {"result": "pong"},
         "start_time": start.isoformat(), "end_time": datetime.now(timezone.utc).isoformat(),
     }
@@ -210,13 +250,17 @@ def _check_aws(api_key: str) -> None:
     raise TraceError("Read-back unconfirmed. Check Local > Tracing before running again.")
 
 
-def main() -> int:
+def main(args: tuple[str, ...] = ()) -> int:
     import getpass
     import sys
     import warnings
 
-    print(f"Connection check v2: send one synthetic ping/pong trace to {_AGENT} (AWS US, local).")
-    print("Enter your key to send it, or press Enter to cancel. The key is not saved.")
+    if tuple(args) not in ((), ("--send",)):
+        print("Usage: python langsmith.py [--send]")
+        return 2
+    action = "Send one new ping/pong trace" if args else "Read the existing test only"
+    print(f"Connection check v3: {action} ({_AGENT}, AWS US, local).")
+    print("Press Enter without a key to cancel. The key is not saved.")
     if not sys.stdin.isatty():
         print("Open this file in a terminal to enter the key privately.")
         return 1
@@ -226,7 +270,10 @@ def main() -> int:
             key = getpass.getpass("LangSmith API key (hidden): ").strip()
         if not key:
             return 1
-        _check_aws(key)
+        if args:
+            _check_aws(key)
+        else:
+            _verify_existing(key)
         return 0
     except TraceError as error:
         print(error)
@@ -238,7 +285,9 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    exit_code = main()
+    import sys
+
+    exit_code = main(tuple(sys.argv[1:]))
     try:
         input("Press Enter to close.")
     except (EOFError, KeyboardInterrupt):

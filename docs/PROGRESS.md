@@ -133,21 +133,24 @@ and double-click the file, or run `py langsmith.py` from its folder.
 This standalone check is for agent `precommitment-impact-risk` in its Local
 environment. No package installation or environment file is required.
 
-Enter a personal access token for the agent's workspace at the hidden prompt
-to authorize one synthetic ping/pong trace. An empty entry cancels. The check
-resolves the project ID, submits a single run named `Capstone connection test`,
-then queries that trace for up to five attempts. It prints `Verified` only after
-reading back the successful root run. It does not store the key. If submission
-was accepted but verification timed out, check Local → Tracing before retrying.
-Each successful submission creates a separate trace.
+Connection check v3 is read-only by default. Enter a personal access token
+for the agent's workspace at the hidden prompt. An empty entry cancels.
+The script searches for a root named `Capstone connection test` from the last
+14 days and requests only identifiers during discovery. It then reads that
+trace through the collector. It reports `Verified` only for a successful
+chain root in the expected project. It never saves the key or automatically
+creates a trace if lookup fails.
 
-Connection check v2 identifies the request stage on HTTP errors. If project
-lookup returns 400 or 404, copy the URL from the agent's Local → Tracing tab
-into the terminal when asked. The script extracts the project UUID locally
-and sends only to the AWS API. It uses the resolved session ID for
-[basic trace submission](https://docs.langchain.com/langsmith/trace-with-api).
-It never automatically resubmits a failed write. For a key with access to
-multiple workspaces, set `LANGSMITH_WORKSPACE_ID` to the workspace UUID.
+For an initial setup with no existing test, run `py langsmith.py --send`
+to submit one synthetic ping/pong trace. The script checks the new trace
+up to five times. If submission succeeded but verification failed, rerun
+without `--send` to avoid duplicate submissions.
+
+If project lookup returns 400 or 404, copy the agent's Local → Tracing URL
+into the terminal when asked. The script extracts the project UUID locally.
+For a key with access to multiple workspaces, set `LANGSMITH_WORKSPACE_ID`
+to the workspace UUID. The collector normalizes case and recognized enum
+prefixes. Unknown labels fail with the field name only.
 
 ### Offline verification
 
@@ -184,8 +187,9 @@ socket timeout, 100 runs per page, at most 10 pages and 2 MiB per page.
 
 The offline request and pagination checks matched LangSmith Python SDK
 0.18.4 using a mock transport. The AWS resolution, submission and read-back
-requests were also checked against that SDK with mocked responses. No live project was queried because an API key
-was unavailable. This milestone ran one day ahead of the original roadmap.
+requests were also checked against that SDK with mocked responses. A Windows run of v2 submitted a test and reached the collector, which
+rejected a run type or status. The actual label was not exposed. Version 3
+has been tested offline. Live verification requires an authenticated read.
 
 Next milestone covers shared telemetry schemas for runs, traces, spans,
 agents, tools and memory.

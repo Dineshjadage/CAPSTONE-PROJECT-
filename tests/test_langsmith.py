@@ -247,3 +247,74 @@ def test_400_identifies_stage_without_resubmission(stage, monkeypatch, connectio
     calls = connection.return_value.request.call_args_list
     assert all(c.kwargs["headers"]["x-tenant-id"] == PROJECT for c in calls)
     assert sum(c.args == ("POST", "/runs") for c in calls) == 1
+
+
+@pytest.mark.parametrize("kind,status,expected", [
+    ("chain", "success", "SUCCESS"),
+    ("Chain", " Pending ", "PENDING"),
+    ("RUN_TYPE_CHAIN", "RUN_STATUS_ERROR", "ERROR"),
+    ("chain", "status_cancelled", "CANCELLED"),
+    ("CHAIN", "interrupted", "INTERRUPTED"),
+])
+def test_normalizes_only_known_labels(kind, status, expected, pages, connection):
+    pages[1]["items"][0].update(run_type=kind, status=status)
+    connection.return_value.getresponse.side_effect = [response(pages[1])]
+    root, = adapter.collect_trace(TRACE, since=SINCE)
+    assert root["run_type"] == "CHAIN" and root["status"] == expected
+
+
+@pytest.mark.parametrize("field,value", [
+    ("status", None), ("run_type", 4), ("status", "not_success"),
+    ("run_type", "SYNTHETIC_PRIVATE"), ("status", "SYNTHETIC_PRIVATE"),
+])
+def test_bad_label_reports_field_only(field, value, pages, connection):
+    pages[1]["items"][0][field] = value
+    connection.return_value.getresponse.side_effect = [response(pages[1])]
+    with pytest.raises(adapter.TraceError, match=field) as caught:
+        adapter.collect_trace(TRACE, since=SINCE)
+    assert "SYNTHETIC_PRIVATE" not in str(caught.value)
+
+
+def test_default_check_reuses_existing_test_without_upload(monkeypatch, connection, pages, capsys):
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("getpass.getpass", lambda _: "SYNTHETIC_PRIVATE credential")
+    pages[1]["items"][0].update(run_type="chain", status="success")
+    connection.return_value.getresponse.side_effect = [
+        response({"session_id": PROJECT}),
+        response({"items": [{"id": TRACE, "trace_id": TRACE, "project_id": PROJECT}]}),
+        response(pages[1]),
+    ]
+    assert adapter.main() == 0
+    calls = connection.return_value.request.call_args_list
+    assert [c.args[1] for c in calls[1:]] == ["/api/v2/runs/query"] * 2
+    lookup = json.loads(calls[1].kwargs["body"])
+    assert lookup["filter"] == 'name:"Capstone connection test"'
+    assert lookup["is_root"] and lookup["project_ids"] == [PROJECT]
+    assert set(lookup["selects"]) == {"ID", "PROJECT_ID", "TRACE_ID"}
+    assert json.loads(calls[2].kwargs["body"])["trace_id"] == TRACE
+    out = capsys.readouterr().out
+    assert "Verified" in out and "SYNTHETIC_PRIVATE" not in out
+
+
+@pytest.mark.parametrize("candidate", [
+    [], [{"id": TRACE, "trace_id": TRACE, "project_id": TRACE}],
+    [{"id": PROJECT, "trace_id": TRACE, "project_id": PROJECT}],
+])
+def test_missing_or_mismatched_test_never_sends(candidate, connection):
+    connection.return_value.getresponse.side_effect = [
+        response({"session_id": PROJECT}), response({"items": candidate}),
+    ]
+    with pytest.raises(adapter.TraceError):
+        adapter._verify_existing("fixture")
+    assert connection.return_value.request.call_count == 2
+
+
+@pytest.mark.parametrize("status", ["error", "pending", "cancelled"])
+def test_existing_unsuccessful_trace_never_verifies(connection, pages, status, capsys):
+    pages[1]["items"][0]["status"] = status
+    connection.return_value.getresponse.side_effect = [
+        response({"session_id": PROJECT}), response(pages[1]), response(pages[1]),
+    ]
+    with pytest.raises(adapter.TraceError, match=status.upper()):
+        adapter._verify_existing("fixture")
+    assert "Verified" not in capsys.readouterr().out
