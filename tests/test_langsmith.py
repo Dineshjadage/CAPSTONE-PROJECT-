@@ -32,6 +32,7 @@ def response(page, status=200):
 @pytest.fixture(autouse=True)
 def connection(monkeypatch, pages):
     monkeypatch.delenv("LANGSMITH_ENDPOINT", raising=False)
+    monkeypatch.delenv("LANGSMITH_WORKSPACE_ID", raising=False)
     monkeypatch.setenv("LANGSMITH_PROJECT_ID", PROJECT)
     monkeypatch.setenv("LANGSMITH_API_KEY", "SYNTHETIC_PRIVATE credential")
     factory = MagicMock()
@@ -175,8 +176,8 @@ def test_explicit_check_submits_once_then_reads_back(monkeypatch, connection, pa
     assert requests[0].args == ("GET", "/api/v1/sessions/resolutions?kind=AGENT&id=precommitment-impact-risk&environment=LOCAL")
     assert requests[1].args == ("POST", "/runs")
     payload = json.loads(requests[1].kwargs["body"])
-    assert payload["id"] == payload["trace_id"] == TRACE
-    assert payload["address"] == "lrn:agents/precommitment-impact-risk/environments/local"
+    assert payload["id"] == TRACE and payload["session_id"] == PROJECT
+    assert {"address", "trace_id", "dotted_order"}.isdisjoint(payload)
     assert payload["inputs"] == {"test": "ping"} and payload["outputs"] == {"result": "pong"}
     assert b"SYNTHETIC_PRIVATE" not in requests[1].kwargs["body"]
     for req in requests[2:]:
@@ -201,3 +202,48 @@ def test_cancel_sends_nothing(monkeypatch, connection):
     monkeypatch.setattr("getpass.getpass", lambda _: "")
     assert adapter.main() == 1
     connection.assert_not_called()
+
+
+@pytest.mark.parametrize("status", [400, 404])
+def test_lookup_fallback_uses_only_local_project_id(status, monkeypatch, connection, pages):
+    url = f"https://aws.smith.langchain.com/o/{TRACE}/a/precommitment-impact-risk/projects/p/{PROJECT}?other=private"
+    monkeypatch.setattr("builtins.input", lambda _: url)
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    monkeypatch.setattr(adapter, "uuid4", lambda: TRACE)
+    connection.return_value.getresponse.side_effect = [
+        response({}, status), response({}, 202), response(pages[1]),
+    ]
+    adapter._check_aws("fixture")
+    calls = connection.return_value.request.call_args_list
+    assert len(calls) == 3
+    assert calls[1].args == ("POST", "/runs")
+    assert json.loads(calls[1].kwargs["body"])["session_id"] == PROJECT
+    assert "private" not in repr(calls)
+
+
+@pytest.mark.parametrize("value", [
+    "", "https://example.org/", "https://aws.smith.langchain.com/o/id/a/other/projects/p/" + PROJECT,
+])
+def test_lookup_cancel_or_wrong_url_stops_before_submission(value, monkeypatch, connection):
+    monkeypatch.setattr("builtins.input", lambda _: value)
+    connection.return_value.getresponse.side_effect = [response({}, 400)]
+    with pytest.raises(adapter.TraceError):
+        adapter._check_aws("fixture")
+    assert connection.return_value.request.call_count == 1
+
+
+@pytest.mark.parametrize("stage", ["submission", "read-back"])
+def test_400_identifies_stage_without_resubmission(stage, monkeypatch, connection, capsys):
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    monkeypatch.setenv("LANGSMITH_WORKSPACE_ID", PROJECT)
+    replies = [response({"session_id": PROJECT})]
+    if stage == "read-back":
+        replies.append(response({}, 202))
+    replies.append(response({"detail": "SYNTHETIC_PRIVATE"}, 400))
+    connection.return_value.getresponse.side_effect = replies
+    with pytest.raises(adapter.TraceError, match=stage) as caught:
+        adapter._check_aws("SYNTHETIC_PRIVATE")
+    assert "SYNTHETIC_PRIVATE" not in str(caught.value) + capsys.readouterr().out
+    calls = connection.return_value.request.call_args_list
+    assert all(c.kwargs["headers"]["x-tenant-id"] == PROJECT for c in calls)
+    assert sum(c.args == ("POST", "/runs") for c in calls) == 1

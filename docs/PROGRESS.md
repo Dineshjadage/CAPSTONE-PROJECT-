@@ -139,7 +139,15 @@ resolves the project ID, submits a single run named `Capstone connection test`,
 then queries that trace for up to five attempts. It prints `Verified` only after
 reading back the successful root run. It does not store the key. If submission
 was accepted but verification timed out, check Local → Tracing before retrying.
-Each new execution with a key sends a new trace.
+Each successful submission creates a separate trace.
+
+Connection check v2 identifies the request stage on HTTP errors. If project
+lookup returns 400 or 404, copy the URL from the agent's Local → Tracing tab
+into the terminal when asked. The script extracts the project UUID locally
+and sends only to the AWS API. It uses the resolved session ID for
+[basic trace submission](https://docs.langchain.com/langsmith/trace-with-api).
+It never automatically resubmits a failed write. For a key with access to
+multiple workspaces, set `LANGSMITH_WORKSPACE_ID` to the workspace UUID.
 
 ### Offline verification
 

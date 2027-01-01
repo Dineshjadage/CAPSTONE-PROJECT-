@@ -5,6 +5,7 @@ import math
 import os
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPException, HTTPSConnection
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 _HOST = "api.smith.langchain.com"
@@ -23,6 +24,12 @@ _STATUSES = {"SUCCESS", "ERROR", "PENDING", "INTERRUPTED", "CANCELLED"}
 
 class TraceError(Exception):
     """A safe failure description without response text or credentials."""
+
+
+class _RequestError(TraceError):
+    def __init__(self, stage: str, status: int):
+        self.status = status
+        super().__init__(f"LangSmith {stage} failed (HTTP {status})")
 
 
 def _uuid(value: str) -> str:
@@ -63,22 +70,34 @@ def _redact(run: dict, project: str, trace: str) -> dict:
 
 
 def _request(host: str, path: str, api_key: str, body: dict | None = None) -> dict:
+    stage = {"/runs": "submission", _PATH: "read-back"}.get(path, "project lookup")
+    headers = {"x-api-key": api_key}
+    workspace = os.getenv("LANGSMITH_WORKSPACE_ID", "").strip()
+    if workspace:
+        try:
+            headers["x-tenant-id"] = _uuid(workspace)
+        except ValueError:
+            raise TraceError("Invalid LANGSMITH_WORKSPACE_ID") from None
     conn = HTTPSConnection(host, timeout=15)
     try:
-        headers = {"x-api-key": api_key, "Content-Type": "application/json"}
         if body is None:
             conn.request("GET", path, headers=headers)
         else:
+            headers["Content-Type"] = "application/json"
             conn.request("POST", path, body=json.dumps(body).encode(), headers=headers)
         with conn.getresponse() as response:
             if not 200 <= response.status < 300:
-                raise TraceError(f"LangSmith request failed (HTTP {response.status})")
+                raise _RequestError(stage, response.status)
             if path == "/runs":
                 return {}  # Ingestion can return a plain-text acknowledgment.
             data = response.read(_MAX_PAGE_BYTES + 1)
             if len(data) > _MAX_PAGE_BYTES:
                 raise TraceError("Trace page too large")
             return json.loads(data)
+    except (OSError, HTTPException):
+        raise TraceError(f"LangSmith {stage} connection failed") from None
+    except (ValueError, RecursionError):
+        raise TraceError(f"Invalid LangSmith {stage} data") from None
     finally:
         conn.close()
 
@@ -133,23 +152,48 @@ def _collect(host: str, api_key: str, project: str, trace: str, since: datetime)
             raise
         except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
             raise TraceError("Malformed trace data") from None
-        except (OSError, HTTPException):
-            raise TraceError("LangSmith connection failed") from None
     raise TraceError("Trace exceeds page limit")
+
+
+def _project_from_url(value: str) -> str:
+    """Extract only the project UUID. Never request the pasted URL."""
+    url = urlsplit(value.strip())
+    parts = url.path.strip("/").split("/")
+    if (
+        url.scheme != "https" or url.netloc != "aws.smith.langchain.com"
+        or len(parts) < 7 or parts[0] != "o"
+        or parts[2:6] != ["a", _AGENT, "projects", "p"]
+    ):
+        raise TraceError("Expected the AWS Local tracing URL for this agent. Nothing sent.")
+    return _uuid(parts[6])
+
+
+def _resolve_aws(api_key: str) -> str:
+    path = f"/api/v1/sessions/resolutions?kind=AGENT&id={_AGENT}&environment=LOCAL"
+    try:
+        session = _request(_AWS, path, api_key)
+        return _uuid(session["session_id"])
+    except _RequestError as error:
+        if error.status not in (400, 404):
+            raise
+        print(error)
+    print("No trace sent. Copy the address from the agent's Local > Tracing page.")
+    value = input("Paste the page URL here, or press Enter to cancel: ")
+    if not value.strip():
+        raise TraceError("Cancelled.")
+    return _project_from_url(value)
 
 
 def _check_aws(api_key: str) -> None:
     """Send one synthetic trace on explicit request and verify it by its new UUID."""
     from time import sleep
 
-    path = f"/api/v1/sessions/resolutions?kind=AGENT&id={_AGENT}&environment=LOCAL"
-    session = _request(_AWS, path, api_key)
-    project = _uuid(session["session_id"])
+    project = _resolve_aws(api_key)
     trace = str(uuid4())
     start = datetime.now(timezone.utc)
     payload = {
-        "id": trace, "trace_id": trace,
-        "address": f"lrn:agents/{_AGENT}/environments/local",
+        # Basic POST /runs derives trace_id and dotted_order from the root ID.
+        "id": trace, "session_id": project,
         "name": "Capstone connection test", "run_type": "chain",
         "inputs": {"test": "ping"}, "outputs": {"result": "pong"},
         "start_time": start.isoformat(), "end_time": datetime.now(timezone.utc).isoformat(),
@@ -171,7 +215,7 @@ def main() -> int:
     import sys
     import warnings
 
-    print(f"Send one synthetic ping/pong trace to {_AGENT} (AWS US, local).")
+    print(f"Connection check v2: send one synthetic ping/pong trace to {_AGENT} (AWS US, local).")
     print("Enter your key to send it, or press Enter to cancel. The key is not saved.")
     if not sys.stdin.isatty():
         print("Open this file in a terminal to enter the key privately.")
