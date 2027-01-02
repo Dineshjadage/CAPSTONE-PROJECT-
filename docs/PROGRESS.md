@@ -224,5 +224,59 @@ chain root in the Local environment. The read-only check sent no new trace.
 This verifies the connection and retrieval of one synthetic run. Tracing a
 complete multi-agent workflow remains untested.
 
-Next milestone covers shared telemetry schemas for runs, traces, spans,
-agents, tools and memory.
+## Milestone 6 — 2 January 2027
+
+The shared telemetry schema records a completed workflow and its observed
+steps. It uses the standard library and works with the base install.
+
+| Record | Meaning |
+|---|---|
+| `Run` | One execution with its own UUID, outcome, elapsed time, safe error code and optional trace |
+| `Trace` | One connected tree of spans with a single root |
+| `Span` | One operation with a UUID, parent link, kind, source, status, duration and usage |
+| `AgentSpan` | An agent invocation with a stable agent UUID |
+| `ToolSpan` | A tool call with an optional tool UUID when identity is available |
+| `MemorySpan` | A memory operation with a store UUID and optional item count |
+
+Use canonical lowercase UUID strings. Supply the same component ID across
+repeated invocations and a fresh span ID for each call. A trace rejects
+duplicates, missing parents, cycles and multiple roots. Its spans appear
+in breadth-first order with siblings sorted by ID. This order carries no
+timing information. Child failures remain visible even if the workflow
+recovers and succeeds.
+
+### Convert a recorded execution
+
+Given a workflow `result` and redacted `rows` from `collect_trace` for that
+same execution, create a versioned JSON record in memory.
+
+```python
+from uuid import uuid4
+from precommitment.normalization import run_from_result, trace_from_langsmith
+
+trace = trace_from_langsmith(rows)
+run = run_from_result(result, run_id=str(uuid4()), trace=trace)
+record_json = run.to_json()
+```
+
+An empty query produces `None`. The caller associates a trace with its
+workflow. The converter keeps LangSmith chains and retrievers as reported.
+Record agent and memory operations explicitly when their identities are
+known. For local generations, pass the final `OllamaUsage` to
+`span_from_ollama(usage, span_id=span_id, parent_id=parent_id)`.
+
+Durations use milliseconds. Token counts and USD costs stay separate.
+Unknown measurements serialize as `null`, and measured zeros remain zero.
+Do not add overlapping parent and child durations or count a generation
+twice when both adapters observed it. Schema version 1 excludes raw inputs,
+outputs, memory contents and exception messages. Keep the linkable IDs private.
+
+Run `python -m pytest -q tests/test_telemetry.py` for offline checks.
+On 2 January, the Python 3.12 workflow suite passed 187 tests from both
+source and the installed wheel. A separate two-step local workflow used
+SmolLM2 through Ollama in streaming and non-streaming modes. Both records
+matched the final token counts and durations and excluded the prompt and
+answer. LangSmith conversions used synthetic pages. Live end-to-end cloud
+tracing remains unverified.
+
+The next milestone covers structured logging, error categories and retries.

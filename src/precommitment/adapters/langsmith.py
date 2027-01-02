@@ -19,7 +19,7 @@ _SELECTS = (
     "ID", "PROJECT_ID", "TRACE_ID", "PARENT_RUN_IDS", "RUN_TYPE", "STATUS",
     "LATENCY_SECONDS", "PROMPT_TOKENS", "COMPLETION_TOKENS", "TOTAL_TOKENS", "TOTAL_COST",
 )
-_TYPES = {"TOOL", "CHAIN", "LLM", "RETRIEVER", "EMBEDDING", "PROMPT", "PARSER"}
+RUN_TYPES = frozenset({"TOOL", "CHAIN", "LLM", "RETRIEVER", "EMBEDDING", "PROMPT", "PARSER"})
 _STATUSES = {"SUCCESS", "ERROR", "PENDING", "INTERRUPTED", "CANCELLED"}
 
 
@@ -39,7 +39,7 @@ def _uuid(value: str) -> str:
     return str(UUID(value))
 
 
-def _label(value: object, field: str, allowed: set[str], prefixes: tuple[str, ...]) -> str:
+def _label(value: object, field: str, allowed: set[str] | frozenset[str], prefixes: tuple[str, ...]) -> str:
     """Normalize case and enum prefixes without exposing untrusted labels."""
     if not isinstance(value, str) or not value.isascii():
         raise TraceError(f"Missing or invalid {field}")
@@ -64,7 +64,7 @@ def _redact(run: dict, project: str, trace: str) -> dict:
         "id": _uuid(run["id"]),
         "trace_id": trace,
         "parent_run_ids": [_uuid(parent) for parent in parents or []],
-        "run_type": _label(run.get("run_type"), "run_type", _TYPES, ("RUN_TYPE_",)),
+        "run_type": _label(run.get("run_type"), "run_type", RUN_TYPES, ("RUN_TYPE_",)),
         "status": _label(run.get("status"), "status", _STATUSES, ("RUN_STATUS_", "STATUS_")),
     }
     for field in ("prompt_tokens", "completion_tokens", "total_tokens"):
@@ -134,7 +134,7 @@ def collect_trace(trace_id: str, *, since: datetime) -> list[dict]:
     return _collect(endpoint.removeprefix("https://"), api_key, project, trace, since)
 
 
-def _validate_ancestry(runs: dict[str, dict], trace: str) -> None:
+def validate_ancestry(runs: dict[str, dict], trace: str) -> None:
     """Validate complete root-to-parent paths after all pages have arrived."""
     if not runs:
         return
@@ -174,7 +174,7 @@ def _collect(host: str, api_key: str, project: str, trace: str, since: datetime)
                 runs[run["id"]] = run
             cursor = page.get("next_cursor")
             if cursor is None or cursor == "":
-                _validate_ancestry(runs, trace)
+                validate_ancestry(runs, trace)
                 return list(runs.values())
             if not isinstance(cursor, str) or cursor in cursors:
                 raise TraceError("Invalid pagination cursor")

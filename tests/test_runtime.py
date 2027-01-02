@@ -1,10 +1,12 @@
 """Exercise the optional workflow runtime without model calls or credentials."""
 
 from importlib.util import find_spec
+from uuid import uuid4
 
 import pytest
 
 from precommitment.adapters.evoagentx import run_workflow
+from precommitment.normalization import run_from_result
 
 
 @pytest.mark.skipif(find_spec("evoagentx") is None, reason="requires the workflow extra")
@@ -40,3 +42,6 @@ def test_local_workflow(monkeypatch, tmp_path):
     run = run_workflow(workflow, {"text": "test"})
     assert run.succeeded
     assert run.output == {"answer": "TEST"}
+    record = run_from_result(run, run_id=str(uuid4()))
+    assert record.status == "success" and record.duration_ms == run.elapsed_ms
+    assert "TEST" not in record.to_json()
